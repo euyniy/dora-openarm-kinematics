@@ -20,13 +20,20 @@ step.
 
 Pose convention (inputs and outputs):  float32[7] = [px, py, pz, qw, qx, qy, qz]
 Inputs:
-  target_right – float32[7]  right EE target pose
-  target_left  – float32[7]  left  EE target pose
-  position     – float32[16] current joint state right[8]+left[8] (optional sync)
+  target_right       – float32[7]  right EE target pose
+  target_left        – float32[7]  left  EE target pose
+  trigger_right      – float32[1]  right gripper 0-1 (mapped to angle)
+  trigger_left       – float32[1]  left  gripper 0-1 (mapped to angle)
+  gripper_angle_right– float32[1]  right gripper angle (rad, direct, no mapping)
+  gripper_angle_left – float32[1]  left  gripper angle (rad, direct, no mapping)
+  position           – float32[16] current joint state right[8]+left[8] (optional sync)
+  actions            – list<float32[16]>  EEF batch: rows of [pose7, gripper1, pose7, gripper1]
+                       Solves IK for each row, outputs a solved joint-position batch.
 
 Outputs:
-  position_right – float32[8] solved right arm joint angles
-  position_left  – float32[8] solved left arm joint angles
+  position_right – float32[8]       solved right arm joint angles (per-step mode)
+  position_left  – float32[8]       solved left arm joint angles  (per-step mode)
+  actions        – list<float32[16]> solved joint-position batch  (batch mode)
   status         – ["ready"] on startup
 """
 
@@ -67,6 +74,25 @@ def _run(args: argparse.Namespace) -> None:
             continue
 
         eid = event["id"]
+
+        if eid == "actions":
+            chunk = np.array(event["value"].to_pylist(), dtype=np.float32)
+            results = []
+            for row in chunk:
+                kin.set_target("right", row[0:7])
+                kin.set_gripper("right", float(row[7]))
+                kin.set_target("left",  row[8:15])
+                kin.set_gripper("left",  float(row[15]))
+                result = kin.solve()
+                results.append(result if result is not None else (results[-1] if results else row))
+            if results:
+                node.send_output(
+                    "actions",
+                    pa.array(results, type=pa.list_(pa.float32())),
+                    event["metadata"],
+                )
+            continue
+
         values = np.array(event["value"], dtype=np.float32)
 
         if eid == "position":
@@ -92,6 +118,14 @@ def _run(args: argparse.Namespace) -> None:
 
         elif eid == "trigger_left":
             kin.set_gripper("left", _map_trigger_to_gripper(float(values[0]), "left"))
+            continue
+
+        elif eid == "gripper_angle_right":
+            kin.set_gripper("right", float(values[0]))
+            continue
+
+        elif eid == "gripper_angle_left":
+            kin.set_gripper("left", float(values[0]))
             continue
 
         else:
